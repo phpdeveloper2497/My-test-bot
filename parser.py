@@ -42,7 +42,7 @@ class ParseResult:
 
 
 QUESTION_START_RE = re.compile(r"^\s*(\d{1,4})\s*[.)]\s+(.+)$")
-OPTION_START_RE = re.compile(r"^\s*([A-Fa-f])\s*[.)]\s*(.+)$")
+OPTION_START_RE = re.compile(r"^\s*(\*?)\s*([A-Fa-f])\s*(\*?)\s*[.)]\s*(.+)$")
 KEY_HEADER_RE = re.compile(
     r"(javoblar\s*kaliti|test\s*javoblari|kalitlar|to['‘`]?g['‘`]?ri\s*javoblar|javoblar\s*:?\s*$)",
     re.IGNORECASE,
@@ -185,9 +185,11 @@ def parse_questions_text(
 
         opt_match = OPTION_START_RE.match(stripped)
         if opt_match and current_q is not None:
-            letter = opt_match.group(1).upper()
+            has_prefix_star = bool(opt_match.group(1) or opt_match.group(3))
+            letter = opt_match.group(2).upper()
             opt_idx = OPTION_LETTERS.index(letter)
-            opt_text, has_star = _clean_option_text(opt_match.group(2))
+            opt_text, has_text_star = _clean_option_text(opt_match.group(4))
+            has_star = has_prefix_star or has_text_star
 
             # Ensure options list aligns sequentially
             while len(current_q.options) < opt_idx:

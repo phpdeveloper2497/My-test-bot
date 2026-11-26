@@ -115,9 +115,32 @@ def test_shuffle_preserves_correct_answer() -> None:
             assert pq.options[pq.correct_index] == expected_answers[pq.number]
 
 
+def test_prefix_star_format() -> None:
+    sample = """PEDIATRIYA TEST
+1. Savol bir?
+A) Bir
+*B) Ikki
+C) Uch
+D) To'rt
+2. Savol ikki?
+*A) Birinchi
+B) Ikkinchi
+C) Uchinchi
+D) To'rtinchi
+"""
+    res = parse_questions_text(sample)
+    assert len(res.valid_questions) == 2, f"Expected 2, got {len(res.valid_questions)}"
+    assert not res.errors, f"Unexpected errors: {res.errors}"
+    assert res.valid_questions[0].correct_index == 1
+    assert res.valid_questions[0].options[1] == "Ikki"
+    assert res.valid_questions[1].correct_index == 0
+    assert res.valid_questions[1].options[0] == "Birinchi"
+
+
 if __name__ == "__main__":
     test_star_format()
     test_table_format()
     test_docx_with_table()
     test_shuffle_preserves_correct_answer()
+    test_prefix_star_format()
     print("All tests passed!")
