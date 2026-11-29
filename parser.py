@@ -41,7 +41,7 @@ class ParseResult:
         ]
 
 
-QUESTION_START_RE = re.compile(r"^\s*(\d{1,4})\s*[.)]\s+(.+)$")
+QUESTION_START_RE = re.compile(r"^\s*(\d{1,4})\s*[.)]\s*([^\d\s].*)$")
 OPTION_START_RE = re.compile(r"^\s*(\*?)\s*([A-Fa-f])\s*(\*?)\s*[.)]\s*(.+)$")
 KEY_HEADER_RE = re.compile(
     r"(javoblar\s*kaliti|test\s*javoblari|kalitlar|to['‘`]?g['‘`]?ri\s*javoblar|javoblar\s*:?\s*$)",

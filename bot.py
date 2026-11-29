@@ -78,6 +78,9 @@ class ActiveSession:
     mode: str
     time_per_question: Optional[int] = None
     started_at: float = field(default_factory=time.time)
+    paused: bool = False
+    paused_at: Optional[float] = None
+    paused_total: float = 0.0
     current_idx: int = 0
     correct_count: int = 0
     wrong_items: list[tuple[PreparedQuestion, Optional[int]]] = field(default_factory=list)
@@ -113,6 +116,9 @@ def _save_session(session: ActiveSession) -> None:
         "mode": session.mode,
         "time_per_question": session.time_per_question,
         "started_at": session.started_at,
+        "paused": session.paused,
+        "paused_at": session.paused_at,
+        "paused_total": session.paused_total,
         "current_idx": session.current_idx,
         "correct_count": session.correct_count,
         "active_poll_id": session.active_poll_id,
@@ -156,6 +162,9 @@ def _get_session(user_id: int) -> Optional[ActiveSession]:
         mode=data["mode"],
         time_per_question=data.get("time_per_question"),
         started_at=data.get("started_at", time.time()),
+        paused=data.get("paused", False),
+        paused_at=data.get("paused_at"),
+        paused_total=data.get("paused_total", 0.0),
         current_idx=data["current_idx"],
         correct_count=data["correct_count"],
         wrong_items=[(PreparedQuestion(**q), chosen) for q, chosen in data["wrong_items"]],
@@ -216,7 +225,7 @@ def _quizzes_list_kb(quizzes: list[db.QuizSummary]) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                text=f"📝 {q.title[:35]} ({q.question_count} ta)",
+                text=f"({q.question_count} ta) {q.title[:40]}",
                 callback_data=f"select_quiz:{q.id}",
             )
         ]
@@ -463,7 +472,10 @@ def _build_inline_question(
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             buttons,
-            [InlineKeyboardButton(text="⏹ Testni tugatish", callback_data="stop_session")],
+            [
+                InlineKeyboardButton(text="⏸ Pauza", callback_data="pause_session"),
+                InlineKeyboardButton(text="⏹ Testni tugatish", callback_data="stop_session"),
+            ],
         ]
     )
     return text, kb
@@ -489,7 +501,7 @@ async def _schedule_question_timer(
                 await asyncio.sleep(1)
                 remaining = int(round(deadline - time.monotonic()))
                 session = _get_session(user_id)
-                if not session or session.current_idx != expected_idx:
+                if not session or session.paused or session.current_idx != expected_idx:
                     return
                 if remaining > 0 and not is_poll and msg_id is not None:
                     q = session.questions[expected_idx]
@@ -512,7 +524,7 @@ async def _schedule_question_timer(
                         pass
 
             session = _get_session(user_id)
-            if not session or session.current_idx != expected_idx:
+            if not session or session.paused or session.current_idx != expected_idx:
                 return
             q = session.questions[expected_idx]
             session.wrong_items.append((q, None))
@@ -665,6 +677,53 @@ async def on_poll_answer(poll_answer: PollAnswer, bot: Bot) -> None:
     await _send_next_question(bot, session)
 
 
+@router.callback_query(F.data == "pause_session")
+async def cb_pause_session(call: CallbackQuery) -> None:
+    uid = call.from_user.id
+    session = _get_session(uid)
+    if not session:
+        await call.answer("Faol test yo‘q.", show_alert=True)
+        return
+    _cancel_timer(uid)
+    if not session.paused:
+        session.paused = True
+        session.paused_at = time.time()
+        _save_session(session)
+
+    await call.message.edit_text(
+        f"⏸ <b>Test vaqtincha to‘xtatildi</b>\n\n"
+        f"📘 <b>{html.escape(session.quiz_title)}</b>\n"
+        f"📊 Jarayon: <b>{session.current_idx}/{len(session.questions)}</b> savol ishlandi\n"
+        f"✅ To‘g‘ri: <b>{session.correct_count}</b>  |  ❌ Xato: <b>{len(session.wrong_items)}</b>",
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="▶️ Davom ettirish", callback_data="resume_session")],
+                [InlineKeyboardButton(text="⏹ Testni tugatish", callback_data="stop_session")],
+            ]
+        ),
+    )
+    await call.answer("Pauza qilindi.")
+
+
+@router.callback_query(F.data == "resume_session")
+async def cb_resume_session(call: CallbackQuery, bot: Bot) -> None:
+    uid = call.from_user.id
+    session = _get_session(uid)
+    if not session:
+        await call.answer("Faol test topilmadi.", show_alert=True)
+        return
+    if session.paused:
+        if session.paused_at is not None:
+            session.paused_total += time.time() - session.paused_at
+        session.paused = False
+        session.paused_at = None
+        _save_session(session)
+
+    await call.message.edit_text("▶️ <b>Test davom ettirilmoqda...</b>")
+    await call.answer("Davom etamiz!")
+    await _send_next_question(bot, session)
+
+
 @router.callback_query(F.data == "stop_session")
 async def cb_stop_session(call: CallbackQuery, bot: Bot) -> None:
     uid = call.from_user.id
@@ -688,12 +747,14 @@ def _format_duration(seconds: int) -> str:
 
 
 async def _finish_session(bot: Bot, session: ActiveSession, stopped_early: bool = False) -> None:
+    paused_extra = (time.time() - session.paused_at) if (session.paused and session.paused_at is not None) else 0.0
+    total_paused = session.paused_total + paused_extra
     _clear_session(session.user_id)
     answered = session.current_idx
     total = len(session.questions)
     wrong_count = len(session.wrong_items)
     pct = (session.correct_count / answered * 100) if answered > 0 else 0.0
-    elapsed = _format_duration(int(time.time() - session.started_at))
+    elapsed = _format_duration(int(max(0.0, time.time() - session.started_at - total_paused)))
 
     header = "⏹ <b>Test yakunlandi (muddatidan oldin)</b>" if stopped_early else "🏁 <b>Test yakunlandi!</b>"
     summary = (
