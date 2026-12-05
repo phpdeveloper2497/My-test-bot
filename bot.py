@@ -496,35 +496,45 @@ async def _schedule_question_timer(
     async def _timeout() -> None:
         try:
             deadline = time.monotonic() + seconds
+            warned_10 = False
+            warned_5 = False
             while True:
                 remaining = int(round(deadline - time.monotonic()))
                 if remaining <= 0:
                     break
-                step = min(3, remaining)
-                await asyncio.sleep(step)
+                await asyncio.sleep(1)
                 remaining = int(round(deadline - time.monotonic()))
                 session = _get_session(user_id)
                 if not session or session.paused or session.current_idx != expected_idx:
                     return
-                if remaining > 0 and not is_poll and msg_id is not None:
-                    q = session.questions[expected_idx]
-                    text, kb = _build_inline_question(
-                        expected_idx + 1,
-                        len(session.questions),
-                        q,
-                        remaining,
+                if not is_poll and msg_id is not None:
+                    should_edit = (
+                        (remaining <= 10 and remaining > 5 and not warned_10)
+                        or (remaining <= 5 and remaining > 0 and not warned_5)
                     )
-                    try:
-                        await bot.edit_message_text(
-                            chat_id=session.chat_id,
-                            message_id=msg_id,
-                            text=text,
-                            reply_markup=kb,
+                    if should_edit:
+                        if remaining <= 10 and remaining > 5:
+                            warned_10 = True
+                        if remaining <= 5:
+                            warned_5 = True
+                        q = session.questions[expected_idx]
+                        text, kb = _build_inline_question(
+                            expected_idx + 1,
+                            len(session.questions),
+                            q,
+                            remaining,
                         )
-                    except TelegramRetryAfter as e:
-                        await asyncio.sleep(min(e.retry_after, 5))
-                    except Exception:
-                        pass
+                        try:
+                            await bot.edit_message_text(
+                                chat_id=session.chat_id,
+                                message_id=msg_id,
+                                text=text,
+                                reply_markup=kb,
+                            )
+                        except TelegramRetryAfter as e:
+                            await asyncio.sleep(min(e.retry_after, 5))
+                        except Exception:
+                            pass
 
             session = _get_session(user_id)
             if not session or session.paused or session.current_idx != expected_idx:
@@ -642,26 +652,34 @@ async def cb_inline_answer(call: CallbackQuery, bot: Bot) -> None:
     is_correct = chosen == q.correct_index
     if is_correct:
         session.correct_count += 1
+        toast = f"✅ To‘g‘ri! ({OPTION_LETTERS[chosen]})"
         feedback = f"✅ <b>To‘g‘ri!</b> ({OPTION_LETTERS[chosen]})"
     else:
         session.wrong_items.append((q, chosen))
+        toast = f"❌ Noto‘g‘ri! To‘g‘ri: {OPTION_LETTERS[q.correct_index]}"
         feedback = (
             f"❌ <b>Noto‘g‘ri!</b> Siz: {OPTION_LETTERS[chosen]}\n"
             f"✔️ To‘g‘ri javob: <b>{OPTION_LETTERS[q.correct_index]}) "
             f"{html.escape(q.options[q.correct_index])}</b>"
         )
 
+    # Combine button removal + result into a single edit (avoids extra sendMessage flood)
+    base_text, _ = _build_inline_question(q_idx + 1, len(session.questions), q, None)
+    updated_text = f"{base_text}\n\n{feedback}"
+    if len(updated_text) > 4000:
+        updated_text = updated_text[:3997] + "..."
     try:
-        await call.message.edit_reply_markup(reply_markup=None)
+        await call.message.edit_text(text=updated_text, reply_markup=None)
     except TelegramBadRequest:
         pass
-    try:
-        await call.message.reply(feedback)
     except TelegramRetryAfter as e:
         await asyncio.sleep(e.retry_after)
-        await call.message.reply(feedback)
+        try:
+            await call.message.edit_text(text=updated_text, reply_markup=None)
+        except Exception:
+            pass
     try:
-        await call.answer()
+        await call.answer(toast)
     except Exception:
         pass
 
