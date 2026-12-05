@@ -17,7 +17,7 @@ from typing import Optional
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     CallbackQuery,
@@ -462,6 +462,8 @@ def _build_inline_question(
         f"{html.escape(q.text)}\n\n"
         f"{opts_text}"
     )
+    if len(text) > 4000:
+        text = text[:3997] + "..."
     buttons = [
         InlineKeyboardButton(
             text=OPTION_LETTERS[i],
@@ -498,7 +500,8 @@ async def _schedule_question_timer(
                 remaining = int(round(deadline - time.monotonic()))
                 if remaining <= 0:
                     break
-                await asyncio.sleep(1)
+                step = min(3, remaining)
+                await asyncio.sleep(step)
                 remaining = int(round(deadline - time.monotonic()))
                 session = _get_session(user_id)
                 if not session or session.paused or session.current_idx != expected_idx:
@@ -519,7 +522,7 @@ async def _schedule_question_timer(
                             reply_markup=kb,
                         )
                     except TelegramRetryAfter as e:
-                        await asyncio.sleep(e.retry_after)
+                        await asyncio.sleep(min(e.retry_after, 5))
                     except Exception:
                         pass
 
@@ -602,7 +605,11 @@ async def _send_next_question(bot: Bot, session: ActiveSession) -> None:
 
     # Inline button mode (supports any text length without truncation)
     text, kb = _build_inline_question(pos, total, q, session.time_per_question)
-    sent_msg = await bot.send_message(chat_id=session.chat_id, text=text, reply_markup=kb)
+    try:
+        sent_msg = await bot.send_message(chat_id=session.chat_id, text=text, reply_markup=kb)
+    except TelegramRetryAfter as e:
+        await asyncio.sleep(e.retry_after)
+        sent_msg = await bot.send_message(chat_id=session.chat_id, text=text, reply_markup=kb)
     if session.time_per_question is not None:
         await _schedule_question_timer(
             bot,
@@ -644,9 +651,19 @@ async def cb_inline_answer(call: CallbackQuery, bot: Bot) -> None:
             f"{html.escape(q.options[q.correct_index])}</b>"
         )
 
-    await call.message.edit_reply_markup(reply_markup=None)
-    await call.message.reply(feedback)
-    await call.answer()
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    try:
+        await call.message.reply(feedback)
+    except TelegramRetryAfter as e:
+        await asyncio.sleep(e.retry_after)
+        await call.message.reply(feedback)
+    try:
+        await call.answer()
+    except Exception:
+        pass
 
     session.current_idx += 1
     _save_session(session)
@@ -731,8 +748,14 @@ async def cb_stop_session(call: CallbackQuery, bot: Bot) -> None:
     if not session:
         await call.answer("Faol test yo‘q.")
         return
-    await call.message.edit_reply_markup(reply_markup=None)
-    await call.answer("Test to‘xtatildi.")
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    try:
+        await call.answer("Test to‘xtatildi.")
+    except Exception:
+        pass
     await _finish_session(bot, session, stopped_early=True)
 
 
